@@ -17,7 +17,7 @@ categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 self-replace = "1.5"
-reqwest = { version = "0.12", features = ["blocking", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 sha2 = "0.10"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -30,8 +30,14 @@ axum = { version = "0.7", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
 
 [features]
-default = []
+# `default` keeps native-tls to preserve the previous behavior for
+# downstream consumers that don't pin a TLS backend. Consumers wanting
+# rustls-tls (e.g. workspaces that already standardize on rustls) should
+# opt in with `default-features = false, features = ["tls-rustls", ...]`.
+default = ["tls-native"]
 server = ["axum", "tokio"]
+tls-native = ["reqwest/default-tls"]
+tls-rustls = ["reqwest/rustls-tls"]
 
 [dev-dependencies]
 tracing-subscriber = "0.3"
