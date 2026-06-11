@@ -1,0 +1,18 @@
+# Build artifacts
+/target
+**/target
+**/*.rs.bk
+**/*.pdb
+
+# Local editor / IDE
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Session / agent memory (not part of the crate)
+.remember/

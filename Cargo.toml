@@ -1,0 +1,41 @@
+[workspace]
+members = [".", "cmd/testupdater"]
+
+[package]
+name = "selfupdater"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Cross-platform binary self-updater for Rust with HTTPS, SHA256 and Ed25519/minisign signature verification"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/viccom/rs-selfupdater"
+homepage = "https://github.com/viccom/rs-selfupdater"
+documentation = "https://docs.rs/selfupdater"
+keywords = ["self-update", "updater", "binary", "minisign", "cli"]
+categories = ["development-tools", "command-line-utilities"]
+
+[dependencies]
+self-replace = "1.5"
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+sha2 = "0.10"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tracing = "0.1"
+thiserror = "2"
+minisign-verify = "0.2"
+axum = { version = "0.7", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+
+[features]
+default = []
+server = ["axum", "tokio"]
+
+[dev-dependencies]
+tracing-subscriber = "0.3"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

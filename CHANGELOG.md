@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to this project are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Security
+
+- `Updater::new` no longer panics on a malformed public key — the error
+  is returned from `check()` / `update()` as `Error::InvalidPublicKey`.
+  Library code must not abort the consumer's process.
+- Release manifest body is now read with a per-chunk size cap (1 MB
+  applied as bytes stream in), so a server that omits or lies about
+  `Content-Length` can no longer allocate unbounded RAM before the
+  cap is checked.
+- Asset download enforces a 1 GB hard cap even when the manifest
+  omits `size`, closing a disk-fill DoS path.
+- Temporary file is now `chmod 0755` AFTER SHA256 and signature
+  verification, so an unverified binary is never executable on disk.
+- `check()` now validates the manifest's `version` field; a manifest
+  with a malformed version (e.g. `"1.x"`, `"1.0.0-evil"`) is rejected
+  before `parse_version`'s silent 0.0.0 fallback could be reached.
+- `upgrade_to_https` matches the scheme case-insensitively per RFC
+  3986 §3.1; `HTTP://example.com` is upgraded, not passed through.
+- The `/api/update` endpoint emits a `tracing::warn!` at router
+  construction time when `auth_token` is `None`, and the docstring
+  is explicit that production servers must pass `Some(token)`.
+
+### Changed
+
+- The blocking `Source::get_latest` call in the server's
+  `handle_check` is now dispatched through `tokio::task::spawn_blocking`
+  so a slow manifest host cannot freeze the other endpoints.
+- `server::handle_update` now calls `progress.set_error(&err)` on
+  update failure, so a `/api/progress` poller sees the error state
+  instead of a stale `phase=downloading`.
+- Temp-file cleanup is a `Drop` guard now, so a panic between
+  download and `self_replace` no longer leaks the temp file.
+- `Result::inspect_err` (stabilized in Rust 1.76) replaced with a
+  `match` block in `Updater::update_inner`; crate now builds on the
+  declared MSRV of 1.75.
+- The `cmd/testupdater` binary now lives under `src/main.rs` (standard
+  cargo layout). The e2e harness moved to `scripts/e2e-test.sh`.
+
+### Fixed
+
+- The "clear the poison state" comment on the update mutex was
+  misleading: `PoisonError::into_inner()` does NOT clear the flag.
+  Updated to accurately describe the behavior and the recovery pattern.
+- `cmd/testupdater/Cargo.lock` removed (workspace lock lives at the
+  repo root).
+
+## [0.1.0] — 2026-06-11
+
+Initial public release.
+
+### Added
+
+- `HttpSource` for fetching JSON release manifests over HTTPS, with automatic
+  `http://` → `https://` upgrade for non-localhost URLs.
+- `Updater` and `UpdaterOptions` for end-to-end check + download + replace +
+  restart flow.
+- `download_and_replace` lower-level API with `DownloadConfig` for retries,
+  timeout, progress callback, and optional Minisign public key.
+- `signature` module with `parse_public_key`, `parse_signature`, `verify_file`
+  for standalone Minisign (Ed25519) signature verification.
+- SHA256 integrity check (case-insensitive, empty hash rejected).
+- 1 MB cap on release manifest, in-loop size cap on asset download.
+- Concurrent-update guard via mutex with poison recovery.
+- `ProgressState` typed snapshot (active/phase/percent/downloaded/total/error).
+- Restart-in-place: `execv` on Unix (PID preserved), spawn + 2 s `try_wait`
+  health check on Windows.
+- Optional `server` feature exposing an `axum` router with `/api/version`,
+  `/api/check`, `/api/update`, `/api/progress` endpoints; bearer-token auth on
+  `/api/update`; constant-time token comparison.
+- Go-compatible architecture mapping (`amd64`, `arm64`, `386`, `ppc64`,
+  `ppc64le`, `riscv64`, `loong64`) for cross-language manifest interop.
+- `examples/minimal.rs` runnable example.
+
+### Security
+
+- HTTPS-only transport for non-localhost manifest and asset URLs.
+- Asymmetric Ed25519/Minisign signature verification (opt-in, fail-closed when
+  configured).
+- Bounded download buffers; no allocation proportional to attacker-controlled
+  sizes.
+
+[Unreleased]: https://github.com/viccom/rs-selfupdater/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/viccom/rs-selfupdater/releases/tag/v0.1.0

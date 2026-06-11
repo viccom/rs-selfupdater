@@ -1,0 +1,4 @@
+# Stable rustfmt defaults are the project style. CI runs
+# `cargo fmt --all -- --check` so any deviation breaks the build.
+edition = "2021"
+max_width = 100
