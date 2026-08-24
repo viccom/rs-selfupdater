@@ -80,6 +80,15 @@ async fn main() {
 
 // ===== Daemon =====
 
+/// Shared state for the daemon routes.
+#[derive(Clone)]
+struct AppState {
+    updater: Arc<selfupdater::Updater>,
+    /// Signals the serve loop to shut down after a successful update, so the
+    /// listener is released BEFORE `do_restart()` spawns the new process.
+    restart: Arc<tokio::sync::Notify>,
+}
+
 async fn run_daemon(update_url: &str, addr: &str) {
     let source = match selfupdater::HttpSource::new(update_url) {
         Ok(s) => s,
@@ -94,8 +103,27 @@ async fn run_daemon(update_url: &str, addr: &str) {
         selfupdater::UpdaterOptions::default(),
     ));
 
-    let app = selfupdater::server::router(updater.clone(), None)
-        .route("/api/stop", axum::routing::post(handle_stop));
+    // Build our own router instead of `server::router`'s built-in /api/update.
+    // The built-in handler calls `update_and_restart()`, which on Windows
+    // spawns the new process while THIS process still holds the port — the
+    // new process fails to bind (WSAEADDRINUSE), exits 1, and the 2s health
+    // check reports the restart as failed. A resident daemon must instead:
+    //   1. `update()`  — download + swap only, no restart
+    //   2. release the listener (graceful shutdown below)
+    //   3. `do_restart()` — spawn the new binary, health-check, exit 0
+    let state = AppState {
+        updater,
+        restart: Arc::new(tokio::sync::Notify::new()),
+    };
+    let restart_notify = state.restart.clone();
+    let updater_for_restart = state.updater.clone();
+    let app = axum::Router::new()
+        .route("/api/version", axum::routing::get(handle_version))
+        .route("/api/check", axum::routing::get(handle_check))
+        .route("/api/progress", axum::routing::get(handle_progress))
+        .route("/api/update", axum::routing::post(handle_update))
+        .route("/api/stop", axum::routing::post(handle_stop))
+        .with_state(state);
 
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -110,9 +138,96 @@ async fn run_daemon(update_url: &str, addr: &str) {
     eprintln!("  update:  {}", update_url);
     eprintln!("  pid:     {}", std::process::id());
 
-    if let Err(e) = axum::serve(listener, app).await {
+    let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+        restart_notify.notified().await;
+        eprintln!("update installed, releasing listener for restart ...");
+    });
+    if let Err(e) = serve.await {
         eprintln!("server error: {}", e);
+        return;
     }
+    // Listener released — the new process can now bind the same port.
+    // do_restart() spawns it, polls it for 2s, then exits 0.
+    if let Err(e) = updater_for_restart.do_restart() {
+        eprintln!("restart failed: {}", e);
+        std::process::exit(1);
+    }
+}
+
+async fn handle_version(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<serde_json::Value> {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    axum::Json(serde_json::json!({
+        "version": state.updater.current_version(),
+        "platform": selfupdater::Release::current_platform(),
+        "exe_path": exe,
+    }))
+}
+
+async fn handle_check(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<serde_json::Value> {
+    let current = state.updater.current_version().to_string();
+    let result = tokio::task::spawn_blocking(move || state.updater.check()).await;
+    match result {
+        Ok(Ok(Some(release))) => axum::Json(serde_json::json!({
+            "current": current,
+            "has_update": true,
+            "latest": release.version,
+        })),
+        Ok(Ok(None)) => axum::Json(serde_json::json!({
+            "current": current,
+            "has_update": false,
+        })),
+        Ok(Err(e)) => axum::Json(serde_json::json!({"error": e.to_string()})),
+        Err(e) => axum::Json(serde_json::json!({"error": format!("join error: {e}")})),
+    }
+}
+
+async fn handle_progress(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<serde_json::Value> {
+    let snap = state.updater.progress().snapshot();
+    axum::Json(serde_json::to_value(snap).unwrap_or(serde_json::json!({"error": "serialize"})))
+}
+
+async fn handle_update(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<serde_json::Value> {
+    let check = match tokio::task::spawn_blocking({
+        let updater = state.updater.clone();
+        move || updater.check()
+    })
+    .await
+    {
+        Ok(Ok(Some(r))) => r,
+        Ok(Ok(None)) => {
+            return axum::Json(serde_json::json!({
+                "accepted": false, "message": "already up to date"
+            }))
+        }
+        Ok(Err(e)) => {
+            return axum::Json(serde_json::json!({"accepted": false, "message": e.to_string()}))
+        }
+        Err(e) => {
+            return axum::Json(
+                serde_json::json!({"accepted": false, "message": format!("join error: {e}")}),
+            )
+        }
+    };
+    let updater = state.updater.clone();
+    let notify = state.restart.clone();
+    std::thread::spawn(move || match updater.update(&check) {
+        Ok(_) => {
+            eprintln!("update installed, restarting ...");
+            notify.notify_one();
+        }
+        Err(e) => eprintln!("update failed: {}", e),
+    });
+    axum::Json(serde_json::json!({"accepted": true, "message": "update started"}))
 }
 
 async fn handle_stop() -> axum::Json<serde_json::Value> {
@@ -200,8 +315,10 @@ async fn run_serve(addr: &str) {
         addr.to_string()
     };
 
-    // Create latest.json
-    let platform = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    // Create latest.json.
+    // Platform key must match the library's naming (e.g. "windows/amd64"),
+    // not std::env::consts (which yields "windows/x86_64").
+    let platform = selfupdater::Release::current_platform();
     let latest = serde_json::json!({
         "version": "2.0.0",
         "date": chrono_now(),

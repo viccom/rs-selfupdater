@@ -64,18 +64,20 @@ jobs:
         run: cargo test --workspace
 
   e2e:
-    name: e2e (ubuntu)
-    runs-on: ubuntu-latest
+    name: e2e (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
       - name: Build testupdater
         run: cargo build --release -p testupdater
       - name: Run e2e
+        shell: bash
         run: ./scripts/e2e-test.sh
 
   publish:
