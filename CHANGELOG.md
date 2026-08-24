@@ -27,6 +27,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   manual `total > 0` guard; `restart.rs` uses `std::io::Error::other`.
   These new lints had left the `clippy` CI job red on `main` since the
   initial commit.
+- The MSRV 1.75 CI job builds again. `Cargo.lock` is back to the v3
+  format (v4 is unreadable by cargo < 1.78) and completes the missing
+  entries for the `tls-rustls` feature, with every in-graph dependency
+  pinned to an MSRV-compatible release (`clap` 4.5, `tempfile` 3.14,
+  `indexmap` 2.7, `idna_adapter` 1.1, `native-tls` 0.2.13,
+  `windows-registry` 0.5, …). Verified with the real 1.75.0 toolchain:
+  `cargo build/test --workspace --locked` green.
 
 ### Changed
 
